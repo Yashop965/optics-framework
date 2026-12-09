@@ -36,6 +36,7 @@ from selenium.webdriver.common.actions import interaction  # type: ignore
 from selenium.webdriver.common.actions.wheel_input import ScrollOrigin  # type: ignore
 from selenium.webdriver.common.keys import Keys  # type: ignore
 from selenium.webdriver.remote.command import Command
+from optics_framework.common.caller_policy import refuse_private_driver_url
 from optics_framework.common.driver_interface import DriverInterface, StepObservation
 from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.permissions import android_permissions
@@ -573,8 +574,15 @@ class Appium(DriverInterface):
                 all_caps.pop(key, None)
             return None
 
+    def _session_config(self) -> Any:
+        return getattr(getattr(self.event_sdk, "config_handler", None), "config", None)
+
+    def _is_remote_caller(self) -> bool:
+        return getattr(self._session_config(), "remote_caller", False) is True
+
     def _create_new_driver_session(self, options: Any, event_name: Optional[str]) -> str:
         """Create Remote driver, set self.driver and ui_helper; return session_id. Raises on failure."""
+        refuse_private_driver_url(self._session_config(), self.NAME, self.appium_server_url)
         if event_name:
             self.event_sdk.capture_event(event_name)
         internal_logger.debug(
@@ -603,13 +611,22 @@ class Appium(DriverInterface):
                 # Web lookups enter the web per call, so a browser or autoWebview session goes back to native.
                 self.driver.switch_to.context(self.NATIVE_CONTEXT)
             return new_session_id
+        except OpticsError:
+            self.driver = None
+            raise
         except Exception as e:
             internal_logger.debug(f"Failed to create new Appium session: {e}")
             self.driver = None
+            if self._is_remote_caller():
+                raise OpticsError(Code.E0102, message=self._session_error(e)) from None
             raise OpticsError(Code.E0102, message=self._session_error(e), cause=e) from e
 
     def _session_error(self, error: Exception) -> str:
         missing = _MISSING_DRIVER.search(str(error))
+        if self._is_remote_caller():
+            if missing is not None:
+                return f"The Appium server has no driver for automationName '{missing[1]}'."
+            return "Appium could not start a session; check the server logs for details."
         if missing is None:
             return f"Appium could not start a session: {plain(error)}"
         return (
@@ -928,6 +945,7 @@ class Appium(DriverInterface):
         executor = executor_url or self.appium_server_url
         if not executor:
             raise OpticsError(Code.E0104, message="Appium server URL is not configured.")
+        refuse_private_driver_url(self._session_config(), self.NAME, executor)
 
         command_executor, client_config = _command_executor_and_config(executor, self.CONNECTION_TIMEOUT)
 
@@ -974,9 +992,14 @@ class Appium(DriverInterface):
                 self.event_sdk.capture_event(event_name)
             internal_logger.info(f"Attached to existing Appium session with session_id: {session_id}")
             return attached_driver
+        except OpticsError:
+            self.driver = None
+            raise
         except Exception as e:
             internal_logger.debug(f"Failed to attach to existing Appium session {session_id}: {e}")
             self.driver = None
+            if self._is_remote_caller():
+                raise OpticsError(Code.E0102, message=f"Failed to attach to existing Appium session: {session_id}") from None
             raise OpticsError(
                 Code.E0102,
                 message=f"Failed to attach to existing Appium session: {session_id} due to: {plain(e)}",

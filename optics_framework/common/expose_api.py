@@ -35,7 +35,11 @@ from optics_framework.common.image_decode import image_size
 from optics_framework.common import fallback, locator_routes
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.config_handler import DependencyConfig, config_from, env_names
-from optics_framework.common.caller_policy import refuse_local_capabilities, refuse_tn3270_remote_target
+from optics_framework.common.caller_policy import (
+    refuse_local_capabilities,
+    refuse_remote_endpoint,
+    refuse_tn3270_remote_target,
+)
 from optics_framework.common.runner.data_reader import csv_rows, elements_from_rows, modules_from_rows
 from optics_framework.common.runner.event_stream import OutputMode
 from optics_framework.common.runner.keyword_register import keyword_not_found
@@ -321,6 +325,7 @@ def _make_dependency_entry(name: str, cfg: Any, top_level_url: Optional[str] = N
 
 server_reads_allowed = False
 ENV_BLE_SERIALS = "OPTICS_BLE_SERIALS"
+_WS_ENDPOINTS = frozenset({"playwright"})
 
 
 def _refuse_env_references(name: str, url: str | None, capabilities: dict[str, Any]) -> None:
@@ -335,6 +340,12 @@ def _refuse_tn3270_remote(name: str, url: str | None, capabilities: dict[str, An
     if name != "tn3270" or not enabled:
         return
     refuse_tn3270_remote_target(url, capabilities, resolve_dns=False)
+
+
+def _refuse_remote_endpoint(name: str, url: str | None, enabled: bool) -> None:
+    if not enabled or not url or name == "tn3270":
+        return
+    refuse_remote_endpoint(name, str(url), allow_ws=name in _WS_ENDPOINTS)
 
 
 def _refuse_unknown_dongle(capabilities: dict[str, Any], enabled: bool) -> None:
@@ -380,6 +391,7 @@ def _refuse_server_side_reads(name: str, url: str | None, capabilities: dict[str
         # A host profile carries the server owner's sign-ins, so only a local stdio client may use one.
         raise OpticsError(Code.E0501, f"{name}: a browser profile works only through a local stdio MCP server")
     _refuse_tn3270_remote(name, url, capabilities, enabled)
+    _refuse_remote_endpoint(name, url, enabled)
     refuse_local_capabilities(name, capabilities)
 
 

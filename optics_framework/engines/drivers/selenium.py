@@ -20,6 +20,7 @@ from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import Select
 from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
+from optics_framework.common.caller_policy import refuse_private_driver_url
 from optics_framework.common.utils import TEXT_OR_VALUE_JS, SpecialKey, strip_sensitive_prefix
 from optics_framework.common.driver_interface import DriverInterface, StepObservation
 from optics_framework.common.session_liveness import is_webdriver_server_unreachable, raise_if_session_dead
@@ -132,6 +133,8 @@ class SeleniumDriver(DriverInterface):
         internal_logger.debug(f"Final capabilities being applied: {redact_secret_values(all_caps)}")
 
         self._set_options_capabilities(options, all_caps)
+        config = getattr(getattr(self.event_sdk, "config_handler", None), "config", None)
+        refuse_private_driver_url(config, self.NAME, self.selenium_server_url)
 
         try:
             self.driver = webdriver.Remote(
@@ -144,8 +147,14 @@ class SeleniumDriver(DriverInterface):
                 self.event_sdk.capture_event(event_name)
             internal_logger.debug(
                 f"Started Selenium session at {self.selenium_server_url} with browser: {browser_name_val}")
+        except OpticsError:
+            raise
         except Exception as e:
             internal_logger.error(f"Failed to start Selenium session: {e}")
+            if getattr(config, "remote_caller", False) is True:
+                raise OpticsError(
+                    Code.E0102, message="Selenium could not start a session; check the server logs for details."
+                ) from None
             raise
         return self.driver
 
