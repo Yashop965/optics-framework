@@ -309,6 +309,7 @@ class ActionKeyword:
         session_config = builder.session_config
         self._config = session_config
         self.capture_output_dir = session_config.capture_dir
+        self._cancel_event = getattr(getattr(builder, "session", None), "cancel_event", None)
         self._own_popup_run = PopupRun()
         self._module_runner: Optional[Callable[[str], Any]] = None
         self._popup_source_driver: Any = None
@@ -1713,7 +1714,12 @@ class ActionKeyword:
 
         :param duration: The duration of the sleep in seconds.
         """
-        time.sleep(int(duration))
+        seconds = int(duration)
+        if self._cancel_event is not None:
+            if self._cancel_event.wait(max(0, seconds)):
+                raise OpticsError(Code.E0401, message="Session was stopped.")
+            return
+        time.sleep(seconds)
 
     def _parse_script_and_args(self, script_or_json: str) -> tuple[str, list]:
         """

@@ -1853,6 +1853,22 @@ async def event_generator(session: Session):
             ).model_dump())}
             break
 
+_STOP_CLOSE_TIMEOUT_S = 2.0
+
+
+async def _close_session_app(session_id: str) -> None:
+    """Close the session's app with a bounded wait so a stuck keyword lock cannot block DELETE /stop."""
+    kill_request = ExecuteRequest(
+        mode=MODE_KEYWORD,
+        keyword=KEYWORD_CLOSE_AND_TERMINATE_APP,
+        params=[],
+    )
+    try:
+        await asyncio.wait_for(execute_keyword(session_id, kill_request), timeout=_STOP_CLOSE_TIMEOUT_S)
+    except Exception as e:
+        internal_logger.warning(f"Could not close the app of session {session_id}; terminating it anyway: {e}")
+
+
 @app.delete(
     "/v1/sessions/{session_id}/stop",
     response_model=TerminationResponse,
@@ -1868,16 +1884,12 @@ async def delete_session(session_id: str):
     session = _caller_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
-    kill_request = ExecuteRequest(
-        mode=MODE_KEYWORD,
-        keyword=KEYWORD_CLOSE_AND_TERMINATE_APP,
-        params=[]
-    )
+    for part in [session, *session.devices.values()]:
+        cancel = getattr(part, "cancel_event", None)
+        if cancel is not None:
+            cancel.set()
     for ended in [device.session_id for device in session.devices.values()] or [session_id]:
-        try:
-            await execute_keyword(ended, kill_request)
-        except Exception as e:
-            internal_logger.warning(f"Could not close the app of session {ended}; terminating it anyway: {e}")
+        await _close_session_app(ended)
     await asyncio.to_thread(session_manager.terminate_session, session_id)
     started = session.group.session_id
     with _owners_lock:
